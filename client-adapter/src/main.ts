@@ -1,0 +1,77 @@
+import { ActionDispatcher } from './ActionDispatcher.js';
+import { ClientReactionCoordinator } from './ClientReactionCoordinator.js';
+import { DriverBehaviorModel } from './DriverBehaviorModel.js';
+import { EvacsWsTransport } from './EvacsWsTransport.js';
+import { TraciBridgeClient } from './TraciBridgeClient.js';
+import { VirtualVehicleManager } from './VirtualVehicleManager.js';
+import type { SumoFrame } from './contracts.js';
+
+const BRIDGE_URL = process.env.EVACS_BRIDGE_URL ?? 'ws://127.0.0.1:8765';
+const GATEWAY_URL = process.env.EVACS_GATEWAY_URL ?? 'ws://127.0.0.1:8080/ws/vehicle';
+
+const onError = (error: unknown) => console.error('[client-adapter]', error);
+
+async function main(): Promise<void> {
+  // 1. Python Adapter 연결
+  const bridge = new TraciBridgeClient(BRIDGE_URL, onError);
+
+  // 2. 행동 결정/전달 체인 구성
+  const dispatcher = new ActionDispatcher(bridge, onError);
+  const behavior = new DriverBehaviorModel();
+  let manager: VirtualVehicleManager;
+  const coordinator = new ClientReactionCoordinator(behavior, dispatcher, id => manager.getState(id));
+
+  // 3. 차량별 가상 클라이언트 관리자
+  manager = new VirtualVehicleManager({
+    coordinator,
+    createTransport: () => new EvacsWsTransport(GATEWAY_URL),
+    onError,
+  });
+
+  // 4. 프레임 수신 → 차량 생성/갱신/제거 → 예약 행동 전달
+  bridge.onFrame((frame: SumoFrame) => {
+    void handleFrame(frame, manager, dispatcher);
+  });
+  bridge.onActionResult(result => {
+    if (!result.success) console.warn('[action failed]', result.vehicleId, result.action, result.reason);
+  });
+
+  await bridge.connect();
+  console.log(`[client-adapter] bridge connected: ${BRIDGE_URL}`);
+
+  const shutdown = async () => {
+    await manager.stopAll();
+    await bridge.disconnect();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}
+
+async function handleFrame(
+  frame: SumoFrame,
+  manager: VirtualVehicleManager,
+  dispatcher: ActionDispatcher,
+): Promise<void> {
+  for (const snapshot of frame.vehicles) {
+    // departedVehicleIds에만 의존하지 않는다. 어댑터가 시뮬레이션 도중에 붙거나
+    // 재연결하면 이미 출발한 차량은 departed 목록에 다시 나타나지 않기 때문이다.
+    if (manager.getState(snapshot.vehicleId) === undefined) {
+      await manager.createVehicle(snapshot, frame.simulationTime);
+    } else {
+      manager.updateVehicle(snapshot, frame.simulationTime);
+    }
+  }
+
+  for (const vehicleId of frame.arrivedVehicleIds) {
+    dispatcher.clearVehicle(vehicleId);
+    await manager.removeVehicle(vehicleId);
+  }
+
+  await dispatcher.dispatchPending(frame.simulationTime);
+}
+
+main().catch(error => {
+  onError(error);
+  process.exit(1);
+});
