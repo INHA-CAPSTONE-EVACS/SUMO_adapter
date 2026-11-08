@@ -67,7 +67,8 @@ wss.on('connection', (socket, req) => {
       if (entry.locations % 5 === 1) {
         const kmh = (p.speedMps * 3.6).toFixed(1);
         const heading = Math.round(p.headingDegrees);
-        console.log(`[loc] ${vehicleId} #${p.sequence} ${p.latitude.toFixed(5)},${p.longitude.toFixed(5)} ${kmh}km/h ${heading}°(${compass(heading)})`);
+        const lane = p.laneIndex == null ? '' : ` lane ${p.laneIndex + 1}/${p.laneCount ?? '?'}`;
+        console.log(`[loc] ${vehicleId} #${p.sequence} ${p.latitude.toFixed(5)},${p.longitude.toFixed(5)} ${kmh}km/h ${heading}°(${compass(heading)})${lane}`);
       }
     } else if (message.event === 'YIELD_ALERT_ACKNOWLEDGED') {
       console.log(`[ack] ${vehicleId} ${message.payload.alertId} v${message.payload.alertVersion}`);
