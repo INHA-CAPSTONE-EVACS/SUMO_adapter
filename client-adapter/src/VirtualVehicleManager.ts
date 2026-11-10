@@ -75,6 +75,20 @@ export class VirtualVehicleManager {
     return this.vehicles.get(vehicleId)?.state;
   }
 
+  /**
+   * Gateway 접속 상태별 차량 수. 실서버에 붙일 때 "몇 대가 실제로 연결됐는지"를
+   * 볼 수 있는 유일한 창이다 — 없으면 LocationReporter의
+   * `WebSocket is not connected` 스택만 반복돼 원인 판별이 안 된다.
+   */
+  statusSummary(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const session of this.vehicles.values()) {
+      const status = session.runtime.getStatus();
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    return counts;
+  }
+
   /** 관리 중인 모든 가상 클라이언트 종료 */
   async stopAll(): Promise<void> {
     const ids = [...this.vehicles.keys()];

@@ -10,7 +10,16 @@ const BRIDGE_URL = process.env.EVACS_BRIDGE_URL ?? 'ws://127.0.0.1:8765';
 // evacs-ws-server(Socket.IO)의 기본 포트. 경로는 Socket.IO 기본값(/socket.io)을 쓴다.
 const GATEWAY_URL = process.env.EVACS_GATEWAY_URL ?? 'http://127.0.0.1:8080';
 
-const onError = (error: unknown) => console.error('[client-adapter]', error);
+// 차량 수십 대가 매초 같은 에러를 던지므로(LocationReporter가 1초 주기)
+// 그대로 찍으면 스택 수백 줄에 원인이 묻힌다. 같은 메시지는 모아서 센다.
+const errorCounts = new Map<string, number>();
+const onError = (error: unknown) => {
+  const key = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const seen = errorCounts.get(key) ?? 0;
+  errorCounts.set(key, seen + 1);
+  // 첫 1건만 스택까지 보여주고, 나머지는 아래 상태 요약에서 횟수로 본다.
+  if (seen === 0) console.error('[client-adapter]', error);
+};
 
 async function main(): Promise<void> {
   // 1. Python Adapter 연결
@@ -39,8 +48,25 @@ async function main(): Promise<void> {
 
   await bridge.connect();
   console.log(`[client-adapter] bridge connected: ${BRIDGE_URL}`);
+  console.log(`[client-adapter] gateway target: ${GATEWAY_URL}`);
+
+  // 5초마다 Gateway 접속 상태 요약. 실서버에 붙였을 때 "연결은 됐는데 거부"인지
+  // "접속 자체가 안 되는지"를 이 한 줄로 가른다.
+  const statusTimer = setInterval(() => {
+    const summary = manager.statusSummary();
+    const total = Object.values(summary).reduce((a, b) => a + b, 0);
+    const parts = Object.entries(summary).map(([k, v]) => `${k}=${v}`);
+    const errors = [...errorCounts.entries()].map(([k, v]) => `${k} x${v}`);
+    errorCounts.clear();
+    console.log(
+      `[gateway] 차량 ${total}대 ${parts.join(' ') || '(없음)'}` +
+        (errors.length ? ` | 최근 5초 에러: ${errors.join(', ')}` : ''),
+    );
+  }, 5000);
+  statusTimer.unref();
 
   const shutdown = async () => {
+    clearInterval(statusTimer);
     await manager.stopAll();
     await bridge.disconnect();
     process.exit(0);
