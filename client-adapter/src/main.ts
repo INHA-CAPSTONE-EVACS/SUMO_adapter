@@ -7,7 +7,8 @@ import { VirtualVehicleManager } from './VirtualVehicleManager.js';
 import type { SumoFrame } from './contracts.js';
 
 const BRIDGE_URL = process.env.EVACS_BRIDGE_URL ?? 'ws://127.0.0.1:8765';
-const GATEWAY_URL = process.env.EVACS_GATEWAY_URL ?? 'ws://127.0.0.1:8080/ws/vehicle';
+// evacs-ws-server(Socket.IO)의 기본 포트. 경로는 Socket.IO 기본값(/socket.io)을 쓴다.
+const GATEWAY_URL = process.env.EVACS_GATEWAY_URL ?? 'http://127.0.0.1:8080';
 
 const onError = (error: unknown) => console.error('[client-adapter]', error);
 

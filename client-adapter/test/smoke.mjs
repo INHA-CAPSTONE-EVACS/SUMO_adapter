@@ -3,6 +3,7 @@
  * SUMO 없이 Client Adapter 체인(프레임 수신 → 클라이언트 생성 → 알림 → 행동 전달)을 검증한다.
  */
 import { WebSocketServer } from 'ws';
+import { Server as IoServer } from 'socket.io';
 import assert from 'node:assert/strict';
 import { ActionDispatcher } from '../dist/ActionDispatcher.js';
 import { ClientReactionCoordinator } from '../dist/ClientReactionCoordinator.js';
@@ -27,17 +28,22 @@ bridgeServer.on('connection', socket => {
   });
 });
 
-// --- 가짜 EVACS Gateway ---
-const gatewayServer = new WebSocketServer({ port: GATEWAY_PORT });
+// --- 가짜 EVACS Gateway (evacs-ws-server와 같은 Socket.IO 계약) ---
+const gatewayServer = new IoServer(GATEWAY_PORT);
 const gatewayConns = [];
 gatewayServer.on('connection', socket => {
+  const { vehicleId, vehicleType } = socket.handshake.query;
+  if (!vehicleId || !vehicleType) {
+    socket.disconnect(true);
+    return;
+  }
   gatewayConns.push(socket);
-  socket.on('message', raw => {
-    const message = JSON.parse(raw.toString());
-    if (message.event === 'VEHICLE_LOCATION_UPDATED') received.locations.push(message.payload);
-    if (message.event === 'YIELD_ALERT_ACKNOWLEDGED') received.acks.push(message.payload);
-    socket.send(JSON.stringify({ requestId: message.requestId, accepted: true }));
+  socket.emit('connection.ready', { vehicleId, vehicleType, connectedAt: new Date().toISOString() });
+  socket.on('location.update', (payload, ack) => {
+    received.locations.push(payload);
+    ack?.({ status: 'ACCEPTED', sequence: payload.sequence });
   });
+  socket.on('yield.alert.ack', payload => received.acks.push(payload));
 });
 
 // --- Client Adapter 조립 ---
@@ -48,7 +54,7 @@ let manager;
 const coordinator = new ClientReactionCoordinator(new DriverBehaviorModel(), dispatcher, id => manager.getState(id));
 manager = new VirtualVehicleManager({
   coordinator,
-  createTransport: () => new EvacsWsTransport(`ws://127.0.0.1:${GATEWAY_PORT}`),
+  createTransport: () => new EvacsWsTransport(`http://127.0.0.1:${GATEWAY_PORT}`),
   onError,
 });
 
@@ -80,12 +86,12 @@ assert.equal(received.locations[0].laneIndex, 1, '차선 번호가 서버 payloa
 assert.equal(received.locations[0].laneCount, 3, '도로 전체 차선 수가 서버 payload에 실려야 한다');
 
 // 3. 양보 알림 수신 → 행동 결정 → 예약 → 실행 시점에 브리지로 전달
-gatewayConns[0].send(JSON.stringify({
+gatewayConns[0].emit('yield.alert', {
   type: 'YIELD_ALERT_ISSUED',
   alertId: 'alert-1',
   alertVersion: 1,
   expiresAt: new Date(Date.now() + 60_000).toISOString(),
-}));
+});
 await sleep(300);
 assert.ok(received.acks.length >= 1, '알림 ACK가 전송되어야 한다');
 
@@ -104,7 +110,7 @@ assert.equal(manager.getState('veh0'), undefined);
 
 await bridge.disconnect();
 bridgeServer.close();
-gatewayServer.close();
+await gatewayServer.close();
 console.log('smoke OK:', {
   locations: received.locations.length,
   acks: received.acks.length,

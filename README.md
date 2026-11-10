@@ -96,6 +96,10 @@ npm install            # 최초 1회 (@evacs/client-core를 GitHub에서 받아�
 npm run mock-gateway
 ```
 
+실제 `evacs-ws-server`에 붙일 때는 이 터미널을 띄우지 않고
+`./tools/run-no-gateway.sh`를 쓴다(가짜 Gateway만 빠진 `run-all.sh`).
+가짜 Gateway도 실서버와 같은 Socket.IO 계약을 쓴다.
+
 #### 터미널 3 — SUMO Adapter (Python)
 
 ```sh
@@ -133,7 +137,7 @@ EVACS_BRIDGE_URL=ws://127.0.0.1:8766 npm start
 | 환경변수 (Client Adapter) | 기본값 | 설명 |
 | --- | --- | --- |
 | `EVACS_BRIDGE_URL` | `ws://127.0.0.1:8765` | Python Adapter |
-| `EVACS_GATEWAY_URL` | `ws://127.0.0.1:8080/ws/vehicle` | EVACS 서버 |
+| `EVACS_GATEWAY_URL` | `http://127.0.0.1:8080` | EVACS WS 서버(Socket.IO, 경로는 기본 `/socket.io`) |
 
 ### 함께 살고 함께 죽는다 (중요)
 
@@ -225,10 +229,12 @@ SUMO와 EVACS 서버를 가짜 WebSocket 서버로 대체해
 
 ## 아직 확정되지 않은 부분 (TODO)
 
-- **EVACS Gateway 와이어 포맷.** `client-adapter/src/EvacsWsTransport.ts`는
-  `{ event, requestId, payload }` 요청 / `{ requestId, accepted }` 응답 봉투를
-  **가정**한 잠정 구현입니다. 서버 계약이 확정되면 이 파일만 교체하면 되고,
-  React Native 클라이언트도 같은 계약으로 자체 전송을 구현합니다.
+- **양보 알림 ACK 수신부.** `client-adapter/src/EvacsWsTransport.ts`는
+  `evacs-ws-server`(NestJS + Socket.IO) 계약으로 구현되어 있습니다
+  (핸드셰이크 query → `connection.ready`, `location.update` + ACK 콜백,
+  `yield.alert` 수신). 다만 서버에 `YIELD_ALERT_ACKNOWLEDGED` 수신부가 아직 없어
+  ACK은 `yield.alert.ack`로 발사 후 성공 처리합니다. `YIELD_ALERT_CLEARED`
+  (`yield.alert.cleared`)도 서버 미구현이라 리스너만 걸려 있습니다.
 - **긴급차량 판별.** 현재는 SUMO vType ID가 `emergency`로 시작하는지로 판단합니다
   (`python-adapter/state_collector.py`). app.py는 아직 긴급차량을 투입하지 않으므로
   양보 시나리오를 제대로 보려면 app.py에 긴급차량 투입 기능이 필요합니다.

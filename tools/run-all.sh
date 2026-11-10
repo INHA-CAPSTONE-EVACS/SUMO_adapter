@@ -109,7 +109,7 @@ sleep 5
 # 4) Client Adapter
 ( cd "$ROOT/client-adapter" \
     && EVACS_BRIDGE_URL="ws://127.0.0.1:$BRIDGE_PORT" \
-       EVACS_GATEWAY_URL="ws://127.0.0.1:$GATEWAY_PORT/ws/vehicle" \
+       EVACS_GATEWAY_URL="http://127.0.0.1:$GATEWAY_PORT" \
        node dist/main.js ) > /tmp/evacs-client.log 2>&1 &
 PIDS+=($!)
 

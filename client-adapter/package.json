@@ -12,11 +12,13 @@
   },
   "dependencies": {
     "@evacs/client-core": "github:INHA-CAPSTONE-EVACS/client-core",
+    "socket.io-client": "^4.8.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/ws": "^8.5.13",
+    "socket.io": "^4.8.4",
     "typescript": "~5.7.2"
   }
 }

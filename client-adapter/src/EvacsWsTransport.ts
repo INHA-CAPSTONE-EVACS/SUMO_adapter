@@ -1,4 +1,4 @@
-import WebSocket from 'ws';
+import { io, type Socket } from 'socket.io-client';
 import type {
   Ack,
   LocationUpdateDto,
@@ -11,17 +11,34 @@ import type {
 } from '@evacs/client-core';
 
 /**
- * EVACS Gateway WebSocket 전송 구현(잠정).
+ * EVACS Gateway 전송 구현. `evacs-ws-server`(NestJS + Socket.IO)의 계약에 맞춘다.
  *
- * client-core는 전송 계층을 호스트가 구현하도록 열어 두었다. 이 구현은
- * `{ event, requestId, payload }` 요청 / `{ requestId, accepted }` 응답 봉투를 가정한다.
- * Gateway 계약이 확정되면 이 파일만 교체하면 된다. React Native 클라이언트도
- * 동일 계약으로 자체 전송을 구현한다.
+ * - 핸드셰이크: `io(url, { query: { vehicleId, vehicleType } })`
+ *   → 서버 `WsGateway.handleConnection()`이 세션을 등록하고 `connection.ready`를 emit한다.
+ *     식별 정보가 없으면 서버가 바로 `disconnect(true)` 하므로, 연결 완료 판정은
+ *     소켓의 `connect`가 아니라 **`connection.ready` 수신**으로 한다.
+ * - 위치 전송: `location.update` + ACK 콜백 → `{ status: 'ACCEPTED'|'REJECTED', sequence, reason }`
+ * - 알림 수신: `yield.alert` → client-core의 `YieldAlertIssued`와 동일 형태
+ *
+ * 재연결은 client-core의 `EvacsWsClient`가 `onClose` → 백오프로 처리한다.
+ * Socket.IO 자체 재연결을 켜면 두 겹이 되어 소켓이 중복 생성되므로 `reconnection: false`.
  */
+export const LOCATION_UPDATE_EVENT = 'location.update';
+export const CONNECTION_READY_EVENT = 'connection.ready';
+export const YIELD_ALERT_EVENT = 'yield.alert';
+/** 서버 미구현(설계서 범위 밖). 이름이 확정되면 여기만 고친다. */
+export const YIELD_ALERT_CLEARED_EVENT = 'yield.alert.cleared';
+export const YIELD_ALERT_ACK_EVENT = 'yield.alert.ack';
+
+/** 서버 `LocationAck`. */
+interface LocationAckReply {
+  status: 'ACCEPTED' | 'REJECTED';
+  sequence: number;
+  reason?: string;
+}
+
 export class EvacsWsTransport implements WsTransport {
-  private socket?: WebSocket;
-  private sequence = 0;
-  private readonly pending = new Map<string, (ack: Ack) => void>();
+  private socket?: Socket;
   private readonly messageListeners = new Set<(event: ServerEvent) => void>();
   private readonly closeListeners = new Set<() => void>();
 
@@ -32,38 +49,61 @@ export class EvacsWsTransport implements WsTransport {
 
   connect(profile: VehicleProfile): Promise<void> {
     return new Promise((resolve, reject) => {
-      const url = `${this.url}?vehicleId=${encodeURIComponent(profile.vehicleId)}&vehicleType=${encodeURIComponent(profile.vehicleType)}`;
-      const socket = new WebSocket(url);
-      this.socket = socket;
-      socket.once('open', () => resolve());
-      socket.once('error', error => reject(error));
-      socket.on('message', raw => this.handleMessage(raw.toString()));
-      socket.on('close', () => {
-        for (const listener of this.closeListeners) listener();
+      // forceNew: 기본 동작은 같은 URL의 Manager(엔진 연결)를 재사용해 여러 차량이
+      // 소켓 하나를 공유하게 된다. 차량마다 별도 세션이어야 하므로 반드시 새로 만든다.
+      const socket = io(this.url, {
+        query: { vehicleId: profile.vehicleId, vehicleType: profile.vehicleType },
+        transports: ['websocket'],
+        reconnection: false,
+        forceNew: true,
       });
+      this.socket = socket;
+
+      const settle = (error?: Error) => {
+        socket.off(CONNECTION_READY_EVENT, onReady);
+        socket.off('connect_error', onError);
+        socket.off('disconnect', onEarlyDisconnect);
+        if (error) {
+          socket.disconnect();
+          if (this.socket === socket) this.socket = undefined;
+          reject(error);
+          return;
+        }
+        socket.on('disconnect', () => {
+          for (const listener of this.closeListeners) listener();
+        });
+        resolve();
+      };
+      const onReady = () => settle();
+      const onError = (error: Error) => settle(error);
+      // 식별 정보 누락/세션 거절은 ready 없이 끊기는 형태로 나타난다.
+      const onEarlyDisconnect = (reason: string) =>
+        settle(new Error(`gateway rejected the connection before ${CONNECTION_READY_EVENT}: ${reason}`));
+
+      socket.once(CONNECTION_READY_EVENT, onReady);
+      socket.once('connect_error', onError);
+      socket.once('disconnect', onEarlyDisconnect);
+
+      socket.on(YIELD_ALERT_EVENT, (message: ServerEvent) => this.emitMessage(message));
+      socket.on(YIELD_ALERT_CLEARED_EVENT, (message: ServerEvent) => this.emitMessage(message));
     });
   }
 
-  send(event: OutboundEvent, payload: LocationUpdateDto | YieldAlertAcknowledged): Promise<Ack> {
+  async send(event: OutboundEvent, payload: LocationUpdateDto | YieldAlertAcknowledged): Promise<Ack> {
     const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('gateway is not connected'));
-    const requestId = `${Date.now()}-${++this.sequence}`;
-    return new Promise<Ack>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new Error(`ack timeout: ${event}`));
-      }, this.ackTimeoutMs);
-      this.pending.set(requestId, ack => {
-        clearTimeout(timer);
-        resolve(ack);
-      });
-      socket.send(JSON.stringify({ event, requestId, payload }), error => {
-        if (!error) return;
-        clearTimeout(timer);
-        this.pending.delete(requestId);
-        reject(error);
-      });
-    });
+    if (!socket || !socket.connected) throw new Error('gateway is not connected');
+
+    if (event === 'VEHICLE_LOCATION_UPDATED') {
+      const reply = (await socket
+        .timeout(this.ackTimeoutMs)
+        .emitWithAck(LOCATION_UPDATE_EVENT, payload)) as LocationAckReply;
+      return { accepted: reply?.status === 'ACCEPTED', raw: reply };
+    }
+
+    // 서버에 `YIELD_ALERT_ACKNOWLEDGED` 수신부가 아직 없다(설계서 범위 밖).
+    // ACK을 기다리면 타임아웃으로 client-core가 알림 처리를 실패로 본다 → 발사 후 성공 처리.
+    socket.emit(YIELD_ALERT_ACK_EVENT, payload);
+    return { accepted: true };
   }
 
   onMessage(callback: (event: ServerEvent) => void): Unsubscribe {
@@ -80,25 +120,13 @@ export class EvacsWsTransport implements WsTransport {
     const socket = this.socket;
     this.socket = undefined;
     if (!socket) return;
-    await new Promise<void>(resolve => {
-      socket.once('close', () => resolve());
-      socket.close();
-    });
+    // 의도적인 종료다. onClose(재연결 유도)를 울리지 않도록 리스너를 먼저 떼어낸다.
+    socket.removeAllListeners();
+    socket.disconnect();
   }
 
-  private handleMessage(raw: string): void {
-    let message: { requestId?: string; accepted?: boolean; type?: string };
-    try {
-      message = JSON.parse(raw);
-    } catch {
-      return;
-    }
-    if (message.requestId) {
-      const resolver = this.pending.get(message.requestId);
-      this.pending.delete(message.requestId);
-      resolver?.({ accepted: message.accepted !== false, raw: message });
-      return;
-    }
-    if (message.type) for (const listener of this.messageListeners) listener(message as unknown as ServerEvent);
+  private emitMessage(message: ServerEvent): void {
+    if (!message || typeof (message as { type?: unknown }).type !== 'string') return;
+    for (const listener of this.messageListeners) listener(message);
   }
 }
