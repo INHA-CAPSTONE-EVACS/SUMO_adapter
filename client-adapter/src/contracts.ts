@@ -35,8 +35,14 @@ export interface VehicleState extends VehicleSnapshot {
   simulationTime: number;
 }
 
-/** DriverBehaviorModel이 결정할 수 있는 행동. */
-export type VehicleActionType = 'SLOW_DOWN' | 'CHANGE_LANE' | 'RESUME' | 'NO_ACTION';
+/** DriverBehaviorModel이 결정할 수 있는 행동. REROUTE는 서버/관제가 직접 지시한다. */
+export type VehicleActionType = 'SLOW_DOWN' | 'CHANGE_LANE' | 'RESUME' | 'NO_ACTION' | 'REROUTE';
+
+/** 위경도 한 점. */
+export interface GeoPoint {
+  latitude: number;
+  longitude: number;
+}
 
 /** 어떤 차량이 어떤 행동을 언제 수행할지 정의한다. */
 export interface VehicleAction {
@@ -50,6 +56,22 @@ export interface VehicleAction {
   targetLaneIndex?: number;
   /** 행동을 유발한 양보 알림 식별자. */
   alertId?: string;
+  /** REROUTE 전용. 마지막이 목적지, 앞은 경유지. 출발점(현재 위치)은 넣지 않는다. */
+  waypoints?: GeoPoint[];
+  /** REROUTE 전용. 서버가 매기는 단조증가 값. 이미 적용한 값 이하면 무시된다. */
+  routeVersion?: number;
+}
+
+/** REROUTE 적용 후의 경로 요약. */
+export interface RouteInfo {
+  /** 남은 경로의 엣지 수(이미 지나온 구간 제외). */
+  edgeCount: number;
+  distanceM: number;
+  travelTimeS: number;
+  viaEdgeIds: string[];
+  destinationEdgeId: string;
+  /** waypoint를 엣지에 붙이면서 벌어진 최대 거리(m). */
+  maxSnapDistanceM: number;
 }
 
 /** ActionExecutor 실행 결과. */
@@ -58,6 +80,8 @@ export interface ActionResult {
   action: VehicleActionType;
   success: boolean;
   reason?: string;
+  routeVersion?: number;
+  route?: RouteInfo;
 }
 
 /** 브리지 WebSocket 메시지 봉투. */
