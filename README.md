@@ -38,6 +38,7 @@ npm으로 설치해 사용합니다. 서버 입장에서 실제 앱인지 SUMO �
 | StateCollector | `python-adapter/state_collector.py` |
 | ActionExecutor | `python-adapter/action_executor.py` |
 | TraciGateway | `python-adapter/traci_gateway.py` |
+| (설계서 외) 경로 변경 HTTP API | `python-adapter/control_api.py` |
 
 ## 실행 (실제 SUMO 연동 테스트)
 
@@ -180,6 +181,61 @@ curl http://127.0.0.1:8080/alert
 
 # 양보 알림 해제 → RESUME
 curl http://127.0.0.1:8080/clear
+```
+
+## 경로 변경 API (REROUTE)
+
+관제 서버가 **주행 중인 차량의 남은 경로를 바꾸는** 입구다.
+브리지 WebSocket과 같은 `ActionExecutor`로 들어가며, 입구만 HTTP로 열어둔 것이다.
+
+```sh
+curl -X POST http://127.0.0.1:8767/reroute \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "vehicleId": "EVACS_EMG_CALL_000",
+    "routeVersion": 3,
+    "waypoints": [
+      { "latitude": 37.44859, "longitude": 126.64988 },
+      { "latitude": 37.45093, "longitude": 126.65776 }
+    ]
+  }'
+```
+
+```json
+{ "vehicleId": "EVACS_EMG_CALL_000", "action": "REROUTE", "success": true,
+  "reason": null, "routeVersion": 3,
+  "route": { "edgeCount": 27, "distanceM": 2123.0, "travelTimeS": 330.0,
+             "viaEdgeIds": ["471689462#2"], "destinationEdgeId": "-1223158575#8",
+             "maxSnapDistanceM": 15.3 } }
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| `waypoints` | **마지막이 목적지, 앞은 경유지.** 출발점(현재 위치)은 넣지 않는다 |
+| `routeVersion` | 서버가 매기는 단조증가 값. 이미 적용한 값 이하면 거절된다(선택) |
+| `route.maxSnapDistanceM` | waypoint를 엣지에 붙이며 벌어진 최대 거리. 150m 초과면 요청 거절 |
+
+- **출발점을 넣지 마라.** 서버가 계산한 시점의 위치를 맨 앞에 넣으면 왕복 지연 동안
+  차가 그 엣지를 지나쳐 버려 "이미 통과한 엣지로 시작하는 경로"가 되고 적용이 깨진다.
+  어댑터가 항상 **호출 시점의 현재 엣지**에서 이어붙인다.
+- **엣지 ID가 아니라 좌표로 보낸다.** net을 재생성하면 엣지 ID가 바뀌므로
+  서버 계약에 박으면 시나리오 교체마다 깨진다. 좌표→엣지 변환은 어댑터 안에서만 한다.
+- 적용은 `setVia()` + `changeTarget()` 순서다. `setVia()`만 부르면 아무 일도 안 일어난다.
+- 경유지가 많으면 라우팅 비용이 스텝을 민다. **꺾이는 지점만 추려 10개 이하**로 보낸다.
+- 거절도 HTTP 200/409의 정상 응답이고 사유는 `reason`에 담긴다
+  (`vehicle not in simulation`, `stale routeVersion (applied N)`,
+  `waypoint[0] is 176m away from the network`, `waypoint is outside the network`,
+  `route not applied (destination ... unreachable)`).
+
+| 환경변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `EVACS_CONTROL_HOST` / `EVACS_CONTROL_PORT` | `127.0.0.1` / `8767` | 제어 API |
+| `EVACS_MAX_SNAP_DISTANCE_M` | `150` | waypoint 스냅 허용 거리 |
+
+실제 SUMO에 붙여 검증하려면(어댑터·브리지 없이 단독):
+
+```sh
+cd python-adapter && ./.venv/bin/python tools/test_reroute.py [시나리오 디렉터리]
 ```
 
 기대되는 로그:
