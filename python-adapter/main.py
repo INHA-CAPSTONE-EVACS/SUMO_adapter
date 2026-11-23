@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from action_executor import ActionExecutor
 from contracts import ActionResult, TraciConfig, VehicleAction
+from control_api import ControlApiServer
 from state_collector import StateCollector
 from traci_bridge_server import TraciBridgeServer
 from traci_gateway import TraciGateway
@@ -79,11 +80,29 @@ async def main() -> None:
     async def handle_action(action: VehicleAction) -> ActionResult:
         result = await on_traci_thread(executor.execute, action)
         status = "ok" if result.success else f"fail({result.reason})"
-        print(f"[action] {action.vehicleId} {action.action} @{action.executeAt:.1f} → {status}", flush=True)
+        detail = ""
+        if result.route is not None:
+            detail = (
+                f" → {result.route.destinationEdgeId}"
+                f" ({result.route.edgeCount}엣지 {result.route.distanceM:.0f}m"
+                f" {result.route.travelTimeS:.0f}s, snap {result.route.maxSnapDistanceM:.0f}m)"
+            )
+        print(
+            f"[action] {action.vehicleId} {action.action} @{action.executeAt:.1f}"
+            f" → {status}{detail}",
+            flush=True,
+        )
         return result
 
     server.on_action(handle_action)
     await server.start()
+
+    # 2-1. 관제 서버/운영자가 직접 쏘는 HTTP 입구 (브리지와 같은 ActionExecutor로 들어간다)
+    control = ControlApiServer(
+        host=os.environ.get("EVACS_CONTROL_HOST", "127.0.0.1"),
+        port=int(os.environ.get("EVACS_CONTROL_PORT", "8767")),
+    )
+    control.start(loop, handle_action)
 
     def step_and_collect():
         # attached 모드에서도 step()을 호출해야 SUMO가 진행된다(동기화 장벽).
@@ -94,12 +113,15 @@ async def main() -> None:
     try:
         while True:
             frame = await on_traci_thread(step_and_collect)
+            for vehicle_id in frame.arrivedVehicleIds:
+                executor.forget(vehicle_id)
             await server.publish_frame(frame)
             if STANDALONE:
                 await asyncio.sleep(COLLECT_INTERVAL_SECONDS)
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        control.stop()
         await server.stop()
         await on_traci_thread(gateway.disconnect)
         traci_pool.shutdown(wait=False)

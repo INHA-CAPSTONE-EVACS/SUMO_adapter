@@ -22,6 +22,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/.."
 CONTINUOUS="${EVACS_CONTINUOUS_DIR:-$ROOT/../EVACS-Test/EVACS-SUMO-Continuous}"
 BRIDGE_PORT="${EVACS_BRIDGE_PORT:-8766}"
+CONTROL_PORT="${EVACS_CONTROL_PORT:-8767}"
 GATEWAY_URL="${EVACS_GATEWAY_URL:-http://127.0.0.1:8080}"
 
 PIDS=()
@@ -39,7 +40,7 @@ need "$ROOT/python-adapter/.venv/bin/python"
 
 # 이전 실행이 남아 있으면 포트 충돌로 조용히 실패한다. 먼저 걸러낸다.
 # Gateway 포트(8080)는 우리가 띄우지 않으므로 검사하지 않는다.
-for port_desc in "8000:지도 UI(app.py)" "8001:GPS WebSocket(app.py)" "8813:SUMO TraCI" "$BRIDGE_PORT:브리지"; do
+for port_desc in "8000:지도 UI(app.py)" "8001:GPS WebSocket(app.py)" "8813:SUMO TraCI" "$BRIDGE_PORT:브리지" "$CONTROL_PORT:제어 API"; do
   port="${port_desc%%:*}"
   desc="${port_desc#*:}"
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -101,7 +102,7 @@ done
 echo "[run] SUMO TraCI 포트 열림"
 
 # 2) SUMO Adapter — 접속하는 순간 시뮬레이션이 진행되기 시작한다
-( cd "$ROOT/python-adapter" && EVACS_BRIDGE_PORT="$BRIDGE_PORT" ./.venv/bin/python main.py ) > /tmp/evacs-python.log 2>&1 &
+( cd "$ROOT/python-adapter" && EVACS_BRIDGE_PORT="$BRIDGE_PORT" EVACS_CONTROL_PORT="$CONTROL_PORT" ./.venv/bin/python main.py ) > /tmp/evacs-python.log 2>&1 &
 PIDS+=($!)
 sleep 5
 
