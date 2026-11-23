@@ -5,7 +5,31 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Literal
 
 VehicleType = Literal["NORMAL", "EMERGENCY"]
-VehicleActionType = Literal["SLOW_DOWN", "CHANGE_LANE", "RESUME", "NO_ACTION"]
+VehicleActionType = Literal["SLOW_DOWN", "CHANGE_LANE", "RESUME", "NO_ACTION", "REROUTE"]
+
+
+@dataclass(slots=True)
+class GeoPoint:
+    latitude: float
+    longitude: float
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "GeoPoint":
+        return cls(latitude=float(raw["latitude"]), longitude=float(raw["longitude"]))
+
+
+@dataclass(slots=True)
+class RouteInfo:
+    """REROUTE 적용 후의 경로 요약. 서버가 반영 여부를 확인하는 근거."""
+
+    #: 남은 경로의 엣지 수(이미 지나온 구간 제외).
+    edgeCount: int
+    distanceM: float
+    travelTimeS: float
+    viaEdgeIds: list[str]
+    destinationEdgeId: str
+    #: waypoint를 엣지에 붙이면서 벌어진 최대 거리. 크면 좌표가 도로망 밖이라는 뜻.
+    maxSnapDistanceM: float
 
 
 @dataclass(slots=True)
@@ -41,9 +65,15 @@ class VehicleAction:
     targetSpeedMps: float | None = None
     targetLaneIndex: int | None = None
     alertId: str | None = None
+    #: REROUTE 전용. 마지막 원소가 목적지, 앞은 경유지. 출발점(현재 위치)은 넣지 않는다.
+    waypoints: list[GeoPoint] | None = None
+    #: REROUTE 전용. 서버가 매기는 단조증가 값. 이미 적용한 값 이하면 무시한다.
+    routeVersion: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "VehicleAction":
+        waypoints = raw.get("waypoints")
+        route_version = raw.get("routeVersion")
         return cls(
             vehicleId=str(raw["vehicleId"]),
             action=raw["action"],
@@ -51,6 +81,8 @@ class VehicleAction:
             targetSpeedMps=raw.get("targetSpeedMps"),
             targetLaneIndex=raw.get("targetLaneIndex"),
             alertId=raw.get("alertId"),
+            waypoints=[GeoPoint.from_dict(p) for p in waypoints] if waypoints else None,
+            routeVersion=int(route_version) if route_version is not None else None,
         )
 
 
@@ -60,6 +92,9 @@ class ActionResult:
     action: VehicleActionType
     success: bool
     reason: str | None = None
+    #: REROUTE 요청의 routeVersion을 그대로 돌려준다(서버가 반영 여부를 맞춰보는 용도).
+    routeVersion: int | None = None
+    route: RouteInfo | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
