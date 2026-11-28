@@ -69,12 +69,15 @@ class VehicleAction:
     alertId: str | None = None
     #: REROUTE 전용. 마지막 원소가 목적지, 앞은 경유지. 출발점(현재 위치)은 넣지 않는다.
     waypoints: list[GeoPoint] | None = None
+    #: REROUTE 전용(선택). 서버가 계산한 SUMO 엣지 ID 시퀀스. 있으면 setRoute로 직접 적용한다.
+    roadSegments: list[str] | None = None
     #: REROUTE 전용. 서버가 매기는 단조증가 값. 이미 적용한 값 이하면 무시한다.
     routeVersion: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "VehicleAction":
         waypoints = raw.get("waypoints")
+        road_segments = raw.get("roadSegments")
         route_version = raw.get("routeVersion")
         return cls(
             vehicleId=str(raw["vehicleId"]),
@@ -84,6 +87,7 @@ class VehicleAction:
             targetLaneIndex=raw.get("targetLaneIndex"),
             alertId=raw.get("alertId"),
             waypoints=[GeoPoint.from_dict(p) for p in waypoints] if waypoints else None,
+            roadSegments=[str(s) for s in road_segments] if isinstance(road_segments, list) and road_segments else None,
             routeVersion=int(route_version) if route_version is not None else None,
         )
 

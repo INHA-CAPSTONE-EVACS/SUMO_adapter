@@ -5,6 +5,7 @@ import type { GeoPoint, VehicleAction, VehicleState } from './contracts.js';
 interface RouteDetails {
   destination: GeoPoint;
   waypoints: GeoPoint[];
+  roadSegments?: string[];
 }
 
 /**
@@ -14,11 +15,17 @@ interface RouteDetails {
 export function toRerouteAction(route: EmergencyRouteUpdated, state: VehicleState): VehicleAction | undefined {
   const { routeVersion, details } = route;
   if (!Number.isFinite(routeVersion) || !isRouteDetails(details)) return undefined;
+  const segments = Array.isArray(details.roadSegments)
+    && details.roadSegments.length > 0
+    && details.roadSegments.every((segment) => typeof segment === 'string' && segment.trim().length > 0)
+    ? details.roadSegments
+    : undefined;
   return {
     vehicleId: state.vehicleId,
     action: 'REROUTE',
     // 서버는 경유지와 목적지를 나눠 보내고, python-adapter는 마지막 원소를 목적지로 본다.
     waypoints: [...details.waypoints, details.destination],
+    ...(segments ? { roadSegments: segments } : {}),
     routeVersion,
     executeAt: state.simulationTime,
   };

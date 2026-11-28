@@ -63,6 +63,8 @@ export interface VehicleAction {
   alertId?: string;
   /** REROUTE 전용. 마지막이 목적지, 앞은 경유지. 출발점(현재 위치)은 넣지 않는다. */
   waypoints?: GeoPoint[];
+  /** REROUTE 전용(선택). 서버가 계산한 SUMO 엣지 ID 시퀀스. 있으면 좌표 역추정 없이 setRoute로 직접 적용한다. */
+  roadSegments?: string[];
   /** REROUTE 전용. 서버가 매기는 단조증가 값. 이미 적용한 값 이하면 무시된다. */
   routeVersion?: number;
 }

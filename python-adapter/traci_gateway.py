@@ -194,12 +194,17 @@ class TraciGateway:
             # -1 로 되돌리면 차량이 vType 기본 최고속도/차선 선택으로 복귀한다.
             traci.vehicle.setSpeed(vehicle_id, -1)
         elif action.action == "REROUTE":
-            return self.reroute(vehicle_id, action.waypoints or [])
+            return self.reroute(vehicle_id, action.waypoints or [], action.roadSegments)
         # NO_ACTION 은 ActionExecutor 에서 걸러지므로 여기까지 오지 않는다.
         return None
 
     # --- 경로 변경 ---------------------------------------------------------
-    def reroute(self, vehicle_id: str, waypoints: list[GeoPoint]) -> RouteInfo:
+    def reroute(
+        self,
+        vehicle_id: str,
+        waypoints: list[GeoPoint],
+        road_segments: list[str] | None = None,
+    ) -> RouteInfo:
         """주행 중인 차량의 남은 경로를 waypoints 대로 다시 깐다.
 
         마지막 waypoint가 목적지, 앞은 경유지다. 출발점은 받지 않는다 —
@@ -215,7 +220,7 @@ class TraciGateway:
 
         실패는 전부 ValueError로 올린다(ActionExecutor가 reason으로 환원).
         """
-        if not waypoints:
+        if not waypoints and not road_segments:
             raise ValueError("waypoints is empty")
 
         current_edge = cast(str, traci.vehicle.getRoadID(vehicle_id))
@@ -227,6 +232,14 @@ class TraciGateway:
                 (edge for edge in self._remaining_route(vehicle_id) if not edge.startswith(":")),
                 "",
             )
+
+        if road_segments:
+            direct = self._reroute_by_segments(vehicle_id, current_edge, road_segments)
+            if direct is not None:
+                return direct
+
+        if not waypoints:
+            raise ValueError("waypoints is empty and direct roadSegments routing failed")
 
         entries, destination, max_snap = self._snap_waypoints(waypoints)
         if destination == current_edge:
@@ -256,6 +269,62 @@ class TraciGateway:
             viaEdgeIds=via,
             destinationEdgeId=destination,
             maxSnapDistanceM=round(max_snap, 1),
+        )
+
+    def _reroute_by_segments(
+        self,
+        vehicle_id: str,
+        current_edge: str,
+        road_segments: list[str],
+    ) -> RouteInfo | None:
+        """서버가 계산한 SUMO 엣지 시퀀스를 setRoute로 직접 적용한다.
+
+        좌표 역추정과 SUMO 자체 changeTarget 라우터 개입을 건너뛰므로,
+        직진 구간에서 샛길로 임의 이탈하거나 반대편 차선으로 스냅되는 문제를 막는다.
+        적용할 수 없으면 None을 돌려 기존 waypoints 기반 경로 변경으로 폴백한다.
+        """
+        if not current_edge:
+            return None
+        cleaned = [edge for edge in road_segments if edge and not edge.startswith(":")]
+        if not cleaned:
+            return None
+        if current_edge in cleaned:
+            target_edges = cleaned[cleaned.index(current_edge):]
+        else:
+            try:
+                bridge = traci.simulation.findRoute(current_edge, cleaned[0])
+            except traci.TraCIException:
+                return None
+            bridge_edges = list(bridge.edges) if bridge and bridge.edges else []
+            if not bridge_edges or bridge_edges[0] != current_edge or len(bridge_edges) > 10:
+                return None
+            target_edges = bridge_edges[:-1] + cleaned
+
+        # 연속 중복 제거
+        deduped: list[str] = []
+        for edge in target_edges:
+            if not deduped or deduped[-1] != edge:
+                deduped.append(edge)
+        if len(deduped) < 2:
+            return None
+
+        try:
+            traci.vehicle.setRoute(vehicle_id, deduped)
+        except traci.TraCIException:
+            return None
+
+        route = self._remaining_route(vehicle_id)
+        if not route:
+            return None
+        return RouteInfo(
+            edgeCount=len(route),
+            distanceM=round(self._route_distance(route), 1),
+            travelTimeS=round(
+                sum(cast(float, traci.edge.getTraveltime(edge)) for edge in route), 1
+            ),
+            viaEdgeIds=list(route[1:-1]),
+            destinationEdgeId=route[-1],
+            maxSnapDistanceM=0.0,
         )
 
     def _apply_route(self, vehicle_id: str, via: list[str], destination: str) -> list[str]:
@@ -336,8 +405,21 @@ class TraciGateway:
             return None
 
     def _snap_destination(self, waypoints: list[GeoPoint]) -> tuple[str, float]:
-        """목적지 좌표를 엣지에 붙인다. 마지막 선분 방향을 우선 쓰고, 없으면 방향을 무시한다."""
+        """목적지 좌표를 엣지에 붙인다. 진입 도로 선분 방향을 우선 쓰고, 없으면 방향을 무시한다."""
         last = waypoints[-1]
+        # RouteActionMapper가 [...waypoints, destination]으로 붙이므로,
+        # waypoints[-2]→waypoints[-1]은 도로 진행 방향이 아니라 클릭 지점 방향일 수 있다.
+        # 직전 도로 선분(waypoints[-3]→waypoints[-2]) 방향을 먼저 시도해 반대편 차선 스냅을 막는다.
+        if len(waypoints) >= 3:
+            approach_bearing = _bearing_deg(
+                waypoints[-3].latitude,
+                waypoints[-3].longitude,
+                waypoints[-2].latitude,
+                waypoints[-2].longitude,
+            )
+            found = self._snap_directional(last.latitude, last.longitude, approach_bearing)
+            if found is not None:
+                return found
         if len(waypoints) >= 2:
             previous = waypoints[-2]
             bearing = _bearing_deg(
