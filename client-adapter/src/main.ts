@@ -1,7 +1,7 @@
 import { ActionDispatcher } from './ActionDispatcher.js';
 import { ClientReactionCoordinator } from './ClientReactionCoordinator.js';
 import { DriverBehaviorModel } from './DriverBehaviorModel.js';
-import { EvacsWsTransport } from './EvacsWsTransport.js';
+import { EvacsWsTransport, readAndResetLocationStats } from './EvacsWsTransport.js';
 import { TraciBridgeClient } from './TraciBridgeClient.js';
 import { VirtualVehicleManager } from './VirtualVehicleManager.js';
 import type { SumoFrame } from './contracts.js';
@@ -58,8 +58,18 @@ async function main(): Promise<void> {
     const parts = Object.entries(summary).map(([k, v]) => `${k}=${v}`);
     const errors = [...errorCounts.entries()].map(([k, v]) => `${k} x${v}`);
     errorCounts.clear();
+    // 브리지·위치 지표를 같이 찍는다. `connected=N`은 Socket.IO 상태일 뿐이라
+    // 프레임이 끊겨 위치 전송이 0건이 된 상태와 구분되지 않는다(실제로 겪은 사고).
+    const bridgeStats = bridge.stats();
+    const location = readAndResetLocationStats();
+    const age =
+      bridgeStats.lastFrameAgeS === null ? '없음' : `${bridgeStats.lastFrameAgeS.toFixed(1)}s`;
     console.log(
       `[gateway] 차량 ${total}대 ${parts.join(' ') || '(없음)'}` +
+        ` | bridge=${bridgeStats.connected ? 'up' : 'down'} frames=${bridgeStats.frames}` +
+        ` last=${age} vehicles=${bridgeStats.lastFrameVehicles}` +
+        ` reconnects=${bridgeStats.reconnects}` +
+        ` | loc sent=${location.sent} ok=${location.accepted}` +
         (errors.length ? ` | 최근 5초 에러: ${errors.join(', ')}` : ''),
     );
   }, 5000);

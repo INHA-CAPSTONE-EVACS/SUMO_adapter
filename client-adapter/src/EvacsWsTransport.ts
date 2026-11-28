@@ -18,8 +18,9 @@ import type {
  *     식별 정보가 없으면 서버가 바로 `disconnect(true)` 하므로, 연결 완료 판정은
  *     소켓의 `connect`가 아니라 **`connection.ready` 수신**으로 한다.
  * - 위치 전송: `location.update` + ACK 콜백 → `{ status: 'ACCEPTED'|'REJECTED', sequence, reason }`
- * - 알림 수신: `yield.alert` → Worker의 `YIELD_ALERT_REQUESTED` payload + `type`
- *   (client-core의 `YieldAlertIssued`와 동일 형태). 해제는 `yield.alert.cleared`로만 온다.
+ * - 알림 수신: `yield.alert` → client-core의 `YieldAlertIssued`와 동일 형태.
+ *   알림은 `yield.alert.cleared`(`YIELD_ALERT_CLEARED`)를 받을 때만 꺼진다 —
+ *   클라이언트는 `expiresAt`으로 스스로 끄지 않는다(만료 시에도 서버가 해제를 보낸다).
  * - 경로 갱신: `emergency.route.updated` → client-core의 `EmergencyRouteUpdated`와 동일 형태
  *
  * 재연결은 client-core의 `EvacsWsClient`가 `onClose` → 백오프로 처리한다.
@@ -31,6 +32,21 @@ export const YIELD_ALERT_EVENT = 'yield.alert';
 export const YIELD_ALERT_CLEARED_EVENT = 'yield.alert.cleared';
 export const ROUTE_UPDATE_EVENT = 'emergency.route.updated';
 export const YIELD_ALERT_ACK_EVENT = 'yield.alert.ack';
+
+/**
+ * 위치 전송 집계. 차량 수백 대가 각자 소켓을 쓰므로 개별 로그는 쓸 수 없고,
+ * "지금 실제로 몇 건이 서버에 꽂히고 있나"를 5초 요약 한 줄로 보기 위한 카운터다.
+ * 조회(`readAndResetLocationStats`) 시 리셋한다.
+ */
+let locationSent = 0;
+let locationAccepted = 0;
+
+export function readAndResetLocationStats(): { sent: number; accepted: number } {
+  const stats = { sent: locationSent, accepted: locationAccepted };
+  locationSent = 0;
+  locationAccepted = 0;
+  return stats;
+}
 
 /** 서버 `LocationAck`. */
 interface LocationAckReply {
@@ -97,10 +113,13 @@ export class EvacsWsTransport implements WsTransport {
     if (!socket || !socket.connected) throw new Error('gateway is not connected');
 
     if (event === 'VEHICLE_LOCATION_UPDATED') {
+      locationSent++;
       const reply = (await socket
         .timeout(this.ackTimeoutMs)
         .emitWithAck(LOCATION_UPDATE_EVENT, payload)) as LocationAckReply;
-      return { accepted: reply?.status === 'ACCEPTED', raw: reply };
+      const accepted = reply?.status === 'ACCEPTED';
+      if (accepted) locationAccepted++;
+      return { accepted, raw: reply };
     }
 
     // 서버에 `YIELD_ALERT_ACKNOWLEDGED` 수신부가 아직 없다(설계서 범위 밖).

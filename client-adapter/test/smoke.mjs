@@ -94,9 +94,9 @@ assert.equal(received.locations[0].laneCount, 3, '도로 전체 차선 수가 �
 
 // 3. 양보 알림 수신 → 행동 결정 → 예약 → 실행 시점에 브리지로 전달
 gatewayConns[0].emit('yield.alert', {
-  type: 'YIELD_ALERT_REQUESTED',
+  type: 'YIELD_ALERT_ISSUED',
   alertId: 'alert-1',
-  decisionVersion: 1,
+  alertVersion: 1,
   expiresAt: new Date(Date.now() + 60_000).toISOString(),
 });
 await sleep(300);

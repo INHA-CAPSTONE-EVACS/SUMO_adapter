@@ -34,21 +34,21 @@ const server = http.createServer((req, res) => {
     const alertId = `alert-${++alertSeq}`;
     for (const id of targets) {
       vehicles.get(id).socket.emit('yield.alert', {
-        type: 'YIELD_ALERT_REQUESTED',
+        type: 'YIELD_ALERT_ISSUED',
         alertId,
-        decisionVersion: 1,
+        alertVersion: 1,
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       });
     }
-    console.log(`[gateway] YIELD_ALERT_REQUESTED ${alertId} → ${targets.length}대`);
+    console.log(`[gateway] YIELD_ALERT_ISSUED ${alertId} → ${targets.length}대`);
     return json(res, { alertId, sent: targets });
   }
   if (url.pathname === '/clear') {
     const alertId = `alert-${alertSeq}`;
     for (const id of targets) {
-      vehicles.get(id).socket.emit('yield.alert.cleared', { type: 'YIELD_ALERT_CLEAR_REQUESTED', alertId });
+      vehicles.get(id).socket.emit('yield.alert.cleared', { type: 'YIELD_ALERT_CLEARED', alertId });
     }
-    console.log(`[gateway] YIELD_ALERT_CLEAR_REQUESTED ${alertId} → ${targets.length}대`);
+    console.log(`[gateway] YIELD_ALERT_CLEARED ${alertId} → ${targets.length}대`);
     return json(res, { alertId, sent: targets });
   }
   res.writeHead(404).end();
@@ -89,7 +89,7 @@ ioServer.on('connection', socket => {
   });
 
   socket.on('yield.alert.ack', payload => {
-    console.log(`[ack] ${vehicleId} ${payload.alertId} v${payload.decisionVersion}`);
+    console.log(`[ack] ${vehicleId} ${payload.alertId} v${payload.alertVersion}`);
   });
 
   socket.on('disconnect', () => {
