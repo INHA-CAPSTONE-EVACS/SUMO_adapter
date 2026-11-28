@@ -12,7 +12,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -109,23 +109,29 @@ def main() -> int:
         if info.distanceM <= 0:
             failures.append("distanceM이 0 이하")
 
-        # 2. 경유지를 끼워서 리라우팅 → 경유 엣지가 실제 경로에 포함돼야 한다
-        for candidate in random.sample(drivable, min(60, len(drivable))):
-            try:
-                via_info = gateway.reroute(
-                    vehicle_id, [edge_to_geo(candidate), edge_to_geo(destination)]
-                )
-            except Exception:
-                continue
+        # 2. 경유지를 끼워서 리라우팅 → 정상 경유지는 살아남아 경로에 포함돼야 한다.
+        #    (현재 위치 → 목적지 최단경로의 중간 엣지를 경유지로 준다. 무작위 엣지를
+        #     주면 유턴 방지 로직이 정당하게 떼어내므로 검증이 안 된다.)
+        current_edge = cast(str, traci.vehicle.getRoadID(vehicle_id))
+        base = cast(Any, traci.simulation.findRoute(current_edge, destination, routingMode=0))
+        middle = list(base.edges)[len(base.edges) // 2] if len(base.edges) >= 3 else None
+        if middle is None:
+            print("[test] 경유지 테스트 생략: 현재 경로가 3엣지 미만이다")
+        else:
+            via_info = gateway.reroute(
+                vehicle_id, [edge_to_geo(middle), edge_to_geo(destination)]
+            )
             route = list(traci.vehicle.getRoute(vehicle_id))
-            print(f"[test] 경유지 적용: via={via_info.viaEdgeIds} → {via_info.destinationEdgeId}")
+            print(
+                f"[test] 경유지 적용: via={via_info.viaEdgeIds}"
+                f" → {via_info.destinationEdgeId} (요청 경유지 {middle})"
+            )
+            if not via_info.viaEdgeIds:
+                failures.append(f"정상 경유지({middle})가 전부 버려졌다")
             if via_info.viaEdgeIds and not all(e in route for e in via_info.viaEdgeIds):
                 failures.append("경유 엣지가 적용된 경로에 없다")
             if route[-1] != via_info.destinationEdgeId:
                 failures.append("경유지를 넣었더니 목적지가 바뀌었다")
-            break
-        else:
-            failures.append("경유지 리라우팅이 한 번도 성공하지 않았다")
 
         # 3. 도로망에서 멀리 떨어진 좌표는 거절돼야 한다
         try:
@@ -173,6 +179,90 @@ def main() -> int:
                 break
             else:
                 failures.append("교차로 내부 차량 리라우팅이 전부 실패했다")
+
+        # 6. Emergency-Worker처럼 "엣지 폴리라인 꼭짓점 + 교차로 중앙"을 통째로 보내도
+        #    경로가 부풀거나 유턴하지 않아야 한다. 이게 이번 이슈의 재현 케이스다.
+        plan = None
+        for subject in traci.vehicle.getIDList():
+            start_edge = cast(str, traci.vehicle.getRoadID(subject))
+            if start_edge.startswith(":"):
+                continue
+            for candidate in random.sample(drivable, min(80, len(drivable))):
+                stage = cast(Any, traci.simulation.findRoute(start_edge, candidate, routingMode=0))
+                if len(stage.edges) >= 8:
+                    plan = (subject, start_edge, list(stage.edges), float(stage.length))
+                    break
+            if plan:
+                break
+        if plan is None:
+            failures.append("폴리라인 경유점 테스트용 경로를 못 찾았다")
+        else:
+            subject, start_edge, planned, planned_m = plan
+
+            def edge_vertices(edge_id: str) -> list[GeoPoint]:
+                points = []
+                for x, y in cast(list, traci.lane.getShape(f"{edge_id}_0")):
+                    lon, lat = traci.simulation.convertGeo(x, y)
+                    points.append(GeoPoint(latitude=lat, longitude=lon))
+                return points
+
+            # 서버 계약대로 출발점(현재 엣지)은 보내지 않는다.
+            waypoints: list[GeoPoint] = []
+            for index, edge in enumerate(planned[1:]):
+                vertices = edge_vertices(edge)
+                if index and waypoints:
+                    # 엣지 사이 공백 = 교차로 정중앙. 워커의 폴리라인에는 이 점이 들어 있다.
+                    previous, nxt = waypoints[-1], vertices[0]
+                    waypoints.append(
+                        GeoPoint(
+                            latitude=(previous.latitude + nxt.latitude) / 2,
+                            longitude=(previous.longitude + nxt.longitude) / 2,
+                        )
+                    )
+                waypoints.extend(vertices)
+
+            poly_info = gateway.reroute(subject, waypoints)
+            entries, dest_edge, _ = gateway._snap_waypoints(waypoints)  # noqa: SLF001
+            passed = gateway._current_segment_index(subject, waypoints)  # noqa: SLF001
+            print(
+                f"[test] 스냅 결과: 경유 후보 {len(entries)}개, 지나친 선분 index {passed},"
+                f" 목적지 {dest_edge}"
+            )
+            via_preview = gateway._forward_via(  # noqa: SLF001
+                subject, start_edge, entries, dest_edge, waypoints
+            )
+            stray = [edge for edge in via_preview if edge not in planned]
+            print(f"[test] via 후보 {len(via_preview)}개, 계획 밖 엣지 {stray}")
+            route = list(traci.vehicle.getRoute(subject))
+            index = cast(int, traci.vehicle.getRouteIndex(subject))
+            remaining = route[max(index, 0):]
+            print(
+                f"[test] 폴리라인 경유점 {len(waypoints)}개 → "
+                f"계획 {len(planned)}엣지 {planned_m:.0f}m / "
+                f"적용 {poly_info.edgeCount}엣지 {poly_info.distanceM:.0f}m "
+                f"(via {len(poly_info.viaEdgeIds)}개, snap {poly_info.maxSnapDistanceM:.0f}m)"
+            )
+            if poly_info.distanceM > planned_m * 1.6:
+                failures.append(
+                    f"적용 경로가 계획보다 과하게 길다 ({poly_info.distanceM:.0f}m > {planned_m:.0f}m)"
+                )
+            if poly_info.edgeCount > len(planned) * 1.6 + 2:
+                failures.append(
+                    f"적용 엣지 수가 과하게 많다 ({poly_info.edgeCount} > {len(planned)})"
+                )
+            reverse_start = start_edge[1:] if start_edge.startswith("-") else f"-{start_edge}"
+            if reverse_start in remaining:
+                failures.append(f"남은 경로에 역방향 엣지({reverse_start})가 들어갔다 = 유턴")
+            both_ways = [
+                edge
+                for edge in remaining
+                if (edge[1:] if edge.startswith("-") else f"-{edge}") in remaining
+                and edge not in planned
+            ]
+            if both_ways:
+                failures.append(f"같은 도로를 양방향으로 밟는다 = 유턴 ({both_ways})")
+            if poly_info.destinationEdgeId != planned[-1]:
+                failures.append("폴리라인 마지막 꼭짓점이 계획 목적지로 스냅되지 않았다")
     finally:
         traci.close(False)
 

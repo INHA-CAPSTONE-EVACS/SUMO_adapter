@@ -27,6 +27,7 @@ class StateCollector:
                 headingDegrees=item["headingDegrees"],
                 laneIndex=item["laneIndex"],
                 laneCount=item["laneCount"],
+                edgeId=item["edgeId"],
             )
             for item in raw["vehicles"]
         ]

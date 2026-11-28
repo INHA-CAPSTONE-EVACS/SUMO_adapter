@@ -10,7 +10,7 @@ const frame = (t, n) => JSON.stringify({
     simulationTime: t,
     vehicles: Array.from({ length: n }, (_, i) => ({
       vehicleId: `V${i}`, vehicleType: 'NORMAL', latitude: 37.4, longitude: 126.6,
-      speedMps: 1, headingDegrees: 0, laneIndex: 0, laneCount: 2,
+      speedMps: 1, headingDegrees: 0, laneIndex: 0, laneCount: 2, edgeId: 'E0',
     })),
     departedVehicleIds: [],
     arrivedVehicleIds: [],

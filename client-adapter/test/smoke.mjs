@@ -58,6 +58,7 @@ const coordinator = new ClientReactionCoordinator(
   dispatcher,
   id => manager.getState(id),
   error => routeErrors.push(error),
+  id => manager.emergencyLaneIndexNear(id),
 );
 manager = new VirtualVehicleManager({
   coordinator,
@@ -77,6 +78,7 @@ const snapshot = {
   headingDegrees: 90,
   laneIndex: 1,
   laneCount: 3,
+  edgeId: 'edge-1',
 };
 
 // 1. 신규 차량 → SharedClient 생성 및 Gateway 연결
@@ -187,6 +189,49 @@ coordinator.register('fake', {
 coordinator.unregister('fake');
 assert.deepEqual(released, ['alert', 'route']);
 await manager.removeVehicle('amb0');
+
+// 8. 양보 방향: 긴급차량이 쓰는 차로를 피해서 비킨다
+const alert = alertVersion => ({
+  type: 'YIELD_ALERT_ISSUED',
+  alertId: `alert-${alertVersion}`,
+  alertVersion,
+  expiresAt: new Date(Date.now() + 60_000).toISOString(),
+});
+
+received.actions.length = 0;
+// edge-1: 긴급차량이 2차로(index 2)로 달린다
+await manager.createVehicle({ ...snapshot, vehicleId: 'amb1', vehicleType: 'EMERGENCY', laneIndex: 2 }, 40.0);
+await manager.createVehicle({ ...snapshot, vehicleId: 'other', laneIndex: 1 }, 40.0);
+await manager.createVehicle({ ...snapshot, vehicleId: 'blocker', laneIndex: 2 }, 40.0);
+// edge-2: 편도 1차로에 긴급차량과 같은 차로
+await manager.createVehicle(
+  { ...snapshot, vehicleId: 'amb2', vehicleType: 'EMERGENCY', laneIndex: 0, laneCount: 1, edgeId: 'edge-2' },
+  40.0,
+);
+await manager.createVehicle(
+  { ...snapshot, vehicleId: 'single', laneIndex: 0, laneCount: 1, edgeId: 'edge-2' },
+  40.0,
+);
+await sleep(300);
+
+assert.equal(manager.emergencyLaneIndexNear('blocker'), 2, '같은 엣지 긴급차량 차로를 찾아야 한다');
+assert.equal(manager.emergencyLaneIndexNear('single'), 0, '엣지별로 긴급차량을 구분해야 한다');
+
+coordinator.onAlert('other', alert(2));
+coordinator.onAlert('single', alert(3));
+await dispatcher.dispatchPending(45.0);
+await sleep(200);
+assert.equal(received.actions.length, 0, '긴급차량 차로가 아니면 움직이지 않는다(편도 1차로는 감속도 안 한다)');
+
+coordinator.onAlert('blocker', alert(4));
+await dispatcher.dispatchPending(45.0);
+await sleep(200);
+assert.equal(received.actions.length, 1, '긴급차량 차로의 차량만 비켜야 한다');
+assert.equal(received.actions[0].vehicleId, 'blocker');
+assert.equal(received.actions[0].action, 'CHANGE_LANE');
+assert.equal(received.actions[0].targetLaneIndex, 1, '긴급차량 차로에서 벗어나야 한다');
+
+for (const id of ['amb1', 'other', 'blocker', 'amb2', 'single']) await manager.removeVehicle(id);
 
 await bridge.disconnect();
 bridgeServer.close();

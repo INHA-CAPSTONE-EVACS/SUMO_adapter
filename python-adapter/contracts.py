@@ -44,6 +44,8 @@ class VehicleSnapshot:
     laneIndex: int
     #: 현재 도로(엣지)의 편도 전체 차선 수.
     laneCount: int
+    #: 현재 엣지 ID. 긴급차량이 어느 차로로 오는지 판별할 때만 쓰고 서버로는 보내지 않는다.
+    edgeId: str
 
 
 @dataclass(slots=True)

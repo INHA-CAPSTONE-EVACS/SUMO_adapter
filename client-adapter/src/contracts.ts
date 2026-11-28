@@ -20,6 +20,11 @@ export interface VehicleSnapshot {
   laneIndex: number;
   /** 현재 도로(엣지)의 편도 전체 차선 수. */
   laneCount: number;
+  /**
+   * 현재 엣지 ID. 긴급차량이 같은 도로의 어느 차로로 오는지 판별하는 데만 쓴다.
+   * 서버 계약(`VehicleLocation`)에는 넣지 않는다 — 실제 앱이 알 수 없는 값이다.
+   */
+  edgeId: string;
 }
 
 /** StateCollector.collect()가 구성하는 시뮬레이션 1스텝 프레임. */

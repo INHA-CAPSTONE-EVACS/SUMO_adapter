@@ -16,6 +16,11 @@ export class ClientReactionCoordinator {
     /** VirtualVehicleManager.getState() 주입. 순환 의존을 피하기 위해 함수로 받는다. */
     private readonly getState: (vehicleId: string) => VehicleState | undefined,
     private readonly onError: (error: unknown) => void = () => {},
+    /**
+     * 같은 도로에서 긴급차량이 쓰는 차로. VirtualVehicleManager 주입.
+     * 주지 않으면 "오른쪽으로 비킨다" 기본 규칙으로 떨어진다.
+     */
+    private readonly getAvoidLaneIndex: (vehicleId: string) => number | undefined = () => undefined,
   ) {}
 
   /** 특정 차량의 SharedClient 알림·경로 이벤트 구독 등록 */
@@ -31,7 +36,9 @@ export class ClientReactionCoordinator {
   onAlert(vehicleId: string, alert: YieldAlertIssued | null): void {
     const state = this.getState(vehicleId);
     if (!state) return;
-    const action = this.behavior.reaction(alert, state);
+    const action = this.behavior.reaction(alert, state, {
+      avoidLaneIndex: alert ? this.getAvoidLaneIndex(vehicleId) : undefined,
+    });
     if (action.action === 'NO_ACTION') return;
     this.dispatcher.enqueue(action);
   }
