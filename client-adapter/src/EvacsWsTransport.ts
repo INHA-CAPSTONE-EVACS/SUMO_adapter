@@ -19,6 +19,7 @@ import type {
  *     소켓의 `connect`가 아니라 **`connection.ready` 수신**으로 한다.
  * - 위치 전송: `location.update` + ACK 콜백 → `{ status: 'ACCEPTED'|'REJECTED', sequence, reason }`
  * - 알림 수신: `yield.alert` → client-core의 `YieldAlertIssued`와 동일 형태
+ * - 경로 갱신: `emergency.route.updated` → client-core의 `EmergencyRouteUpdated`와 동일 형태
  *
  * 재연결은 client-core의 `EvacsWsClient`가 `onClose` → 백오프로 처리한다.
  * Socket.IO 자체 재연결을 켜면 두 겹이 되어 소켓이 중복 생성되므로 `reconnection: false`.
@@ -28,6 +29,7 @@ export const CONNECTION_READY_EVENT = 'connection.ready';
 export const YIELD_ALERT_EVENT = 'yield.alert';
 /** 서버 미구현(설계서 범위 밖). 이름이 확정되면 여기만 고친다. */
 export const YIELD_ALERT_CLEARED_EVENT = 'yield.alert.cleared';
+export const ROUTE_UPDATE_EVENT = 'emergency.route.updated';
 export const YIELD_ALERT_ACK_EVENT = 'yield.alert.ack';
 
 /** 서버 `LocationAck`. */
@@ -86,6 +88,7 @@ export class EvacsWsTransport implements WsTransport {
 
       socket.on(YIELD_ALERT_EVENT, (message: ServerEvent) => this.emitMessage(message));
       socket.on(YIELD_ALERT_CLEARED_EVENT, (message: ServerEvent) => this.emitMessage(message));
+      socket.on(ROUTE_UPDATE_EVENT, (message: ServerEvent) => this.emitMessage(message));
     });
   }
 

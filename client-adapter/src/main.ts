@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   const dispatcher = new ActionDispatcher(bridge, onError);
   const behavior = new DriverBehaviorModel();
   let manager: VirtualVehicleManager;
-  const coordinator = new ClientReactionCoordinator(behavior, dispatcher, id => manager.getState(id));
+  const coordinator = new ClientReactionCoordinator(behavior, dispatcher, id => manager.getState(id), onError);
 
   // 3. 차량별 가상 클라이언트 관리자
   manager = new VirtualVehicleManager({

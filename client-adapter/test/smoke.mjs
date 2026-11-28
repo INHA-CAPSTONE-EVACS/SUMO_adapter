@@ -9,6 +9,7 @@ import { ActionDispatcher } from '../dist/ActionDispatcher.js';
 import { ClientReactionCoordinator } from '../dist/ClientReactionCoordinator.js';
 import { DriverBehaviorModel } from '../dist/DriverBehaviorModel.js';
 import { EvacsWsTransport } from '../dist/EvacsWsTransport.js';
+import { toRerouteAction } from '../dist/RouteActionMapper.js';
 import { TraciBridgeClient } from '../dist/TraciBridgeClient.js';
 import { VirtualVehicleManager } from '../dist/VirtualVehicleManager.js';
 
@@ -51,7 +52,13 @@ const onError = error => console.error('[smoke]', error);
 const bridge = new TraciBridgeClient(`ws://127.0.0.1:${BRIDGE_PORT}`, onError);
 const dispatcher = new ActionDispatcher(bridge, onError);
 let manager;
-const coordinator = new ClientReactionCoordinator(new DriverBehaviorModel(), dispatcher, id => manager.getState(id));
+const routeErrors = [];
+const coordinator = new ClientReactionCoordinator(
+  new DriverBehaviorModel(),
+  dispatcher,
+  id => manager.getState(id),
+  error => routeErrors.push(error),
+);
 manager = new VirtualVehicleManager({
   coordinator,
   createTransport: () => new EvacsWsTransport(`http://127.0.0.1:${GATEWAY_PORT}`),
@@ -107,6 +114,79 @@ assert.equal(received.actions[0].targetLaneIndex, 0);
 // 4. 차량 종료 → 정리
 await manager.removeVehicle('veh0');
 assert.equal(manager.getState('veh0'), undefined);
+
+// 5. 경로 이벤트 수신 → REROUTE가 enqueue되고 waypoints 마지막이 목적지
+const ambulance = { ...snapshot, vehicleId: 'amb0', vehicleType: 'EMERGENCY' };
+await manager.createVehicle(ambulance, 20.0);
+await sleep(300);
+assert.equal(gatewayConns.length, 2, '긴급차량도 Gateway에 연결되어야 한다');
+
+const waypoints = [
+  { latitude: 37.451, longitude: 126.651 },
+  { latitude: 37.452, longitude: 126.652 },
+];
+const destination = { latitude: 37.453, longitude: 126.653 };
+const routeMessage = (routeVersion, details) => ({
+  type: 'EMERGENCY_ROUTE_UPDATED',
+  dispatchId: 'dispatch-1',
+  eventId: `event-${routeVersion}`,
+  routeVersion,
+  details,
+});
+const details = { destination, waypoints, congestedSegments: ['edge-a'], estimatedTravelSeconds: 95 };
+
+received.actions.length = 0;
+gatewayConns[1].emit('emergency.route.updated', routeMessage(1, details));
+await sleep(300);
+await dispatcher.dispatchPending(20.0);
+await sleep(200);
+assert.equal(received.actions.length, 1, '경로 갱신은 반응 지연 없이 바로 전달되어야 한다');
+assert.deepEqual(received.actions[0], {
+  vehicleId: 'amb0',
+  action: 'REROUTE',
+  waypoints: [...waypoints, destination],
+  routeVersion: 1,
+  executeAt: 20.0,
+});
+assert.deepEqual(received.actions[0].waypoints.at(-1), destination, 'waypoints 마지막이 목적지여야 한다');
+assert.equal(routeErrors.length, 0);
+
+// 6. 불량 payload → enqueue하지 않고 onError로만 통지
+const badDetails = [
+  undefined,
+  null,
+  { ...details, waypoints: 'not-an-array' },
+  { ...details, waypoints: [null] },
+  { ...details, waypoints: [{ latitude: '37.45', longitude: 126.65 }] },
+  { ...details, destination: undefined },
+  { ...details, destination: { latitude: 37.45 } },
+];
+badDetails.forEach((bad, index) => {
+  gatewayConns[1].emit('emergency.route.updated', routeMessage(2 + index, bad));
+});
+await sleep(300);
+await dispatcher.dispatchPending(30.0);
+await sleep(200);
+assert.equal(received.actions.length, 1, '불량 payload는 전달되지 않아야 한다');
+assert.equal(routeErrors.length, badDetails.length, '불량 payload는 onError로 통지되어야 한다');
+
+// JSON으로 표현할 수 없는 값(NaN/Infinity)은 변환 함수에서 직접 확인한다
+const state = manager.getState('amb0');
+assert.equal(toRerouteAction(routeMessage(NaN, details), state), undefined);
+assert.equal(
+  toRerouteAction(routeMessage(1, { ...details, destination: { latitude: Infinity, longitude: 126.65 } }), state),
+  undefined,
+);
+
+// 7. 구독 해제 → 알림·경로 리스너가 모두 떨어져야 한다
+const released = [];
+coordinator.register('fake', {
+  onAlert: () => () => released.push('alert'),
+  onRoute: () => () => released.push('route'),
+});
+coordinator.unregister('fake');
+assert.deepEqual(released, ['alert', 'route']);
+await manager.removeVehicle('amb0');
 
 await bridge.disconnect();
 bridgeServer.close();
