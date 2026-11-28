@@ -1,0 +1,96 @@
+# tools/run-no-gateway.sh 의 도커 버전.
+#   app.py+SUMO / python-adapter / client-adapter 3개를 띄우고,
+#   EVACS Gateway 는 띄우지 않는다 (EVACS_GATEWAY_URL 로 실서버를 가리킨다).
+#
+#   docker compose up --build --abort-on-container-exit
+#
+# --abort-on-container-exit 를 반드시 붙인다. TraCI 다중 클라이언트는 클라이언트
+# 하나가 끊기면 SUMO 가 통째로 죽으므로, 세 서비스는 생명주기를 같이 가져가야 한다.
+# (그래서 restart 정책도 전부 "no" 다 — 혼자 되살아나면 SUMO 없이 헛돈다.)
+#
+# 실서버에 붙이기:
+#   EVACS_GATEWAY_URL=http://<호스트>:<포트> docker compose up --build --abort-on-container-exit
+# 교차로 하나만 잘라낸 시나리오:
+#   EVACS_SCENARIO_DIR=../scenario-inhadae docker compose up --build --abort-on-container-exit
+#   (경로는 app.py 작업 디렉터리 = EVACS-SUMO-Continuous 기준)
+name: evacs-sumo
+
+services:
+  # 1) 상황 연출 + SUMO. 코드/시나리오는 별도 레포(SUMO_SIM)와 25MB net 이라
+  #    이미지에 넣지 않고 ../EVACS-Test 를 그대로 마운트한다.
+  sumo-sim:
+    image: seoki/evacs-sumo:sumo-sim
+    build:
+      context: .
+      dockerfile: docker/sumo-sim.Dockerfile
+      platforms:
+        - linux/amd64
+    volumes:
+      - ../EVACS-Test:/evacs/EVACS-Test
+    working_dir: /evacs/EVACS-Test/EVACS-SUMO-Continuous
+    environment:
+      EVACS_NUM_CLIENTS: "2" # 없으면 SUMO 포트를 독점해 어댑터가 접속 거부된다
+      EVACS_BIND_HOST: 0.0.0.0 # 지도 UI/GPS WS 를 컨테이너 밖으로 노출
+      EVACS_TRACI_PORT: "8813"
+      EVACS_SCENARIO_DIR: ${EVACS_SCENARIO_DIR:-} # 빈 값이면 app.py 가 ../scenario 로 폴백
+      EVACS_EMERGENCY_TARGET: ${EVACS_EMERGENCY_TARGET:-3}
+      EVACS_FOCUS_JUNCTION: ${EVACS_FOCUS_JUNCTION:-}
+    ports:
+      - "8000:8000" # 지도 UI
+      - "8001:8001" # GPS WebSocket
+    restart: "no"
+    # TraCI 포트에 '접속'해서 확인하면 그 접속이 2번 클라이언트로 집계되고
+    # 끊는 순간 SUMO 가 peer shutdown 으로 죽는다. LISTEN 상태만 들여다본다.
+    healthcheck:
+      test: ["CMD-SHELL", "ss -ltnH | grep -q ':8813'"]
+      interval: 3s
+      timeout: 3s
+      retries: 80 # net 로딩에 20~40초 (도시 전체 시나리오)
+      start_period: 10s
+
+  # 2) SUMO Adapter — TraCI(order=2) 로 읽고 브리지 WS(8766) 를 띄운다.
+  python-adapter:
+    image: seoki/evacs-sumo:python-adapter
+    build:
+      context: .
+      dockerfile: docker/python-adapter.Dockerfile
+      platforms:
+        - linux/amd64
+    depends_on:
+      sumo-sim:
+        condition: service_healthy
+    environment:
+      EVACS_TRACI_HOST: sumo-sim
+      EVACS_TRACI_PORT: "8813"
+      EVACS_BRIDGE_HOST: 0.0.0.0
+      EVACS_BRIDGE_PORT: "8766"
+      EVACS_COLLECT_INTERVAL: ${EVACS_COLLECT_INTERVAL:-1.0}
+    restart: "no"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import socket;socket.create_connection(('127.0.0.1',8766),2).close()"
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  # 3) Client Adapter — 차량 하나당 가상 EVACS 클라이언트.
+  client-adapter:
+    image: seoki/evacs-sumo:client-adapter
+    build:
+      context: .
+      dockerfile: docker/client-adapter.Dockerfile
+      platforms:
+        - linux/amd64
+    depends_on:
+      python-adapter:
+        condition: service_healthy
+    environment:
+      EVACS_BRIDGE_URL: ws://python-adapter:8766
+      # 호스트에서 돌고 있는 ws-server 를 가리키는 기본값.
+      # 원격 서버면 EVACS_GATEWAY_URL 로 덮어쓴다 (Socket.IO http 주소).
+      EVACS_GATEWAY_URL: ${EVACS_GATEWAY_URL:-http://host.docker.internal:8080}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: "no"
