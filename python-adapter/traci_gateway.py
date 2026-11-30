@@ -269,6 +269,7 @@ class TraciGateway:
             viaEdgeIds=via,
             destinationEdgeId=destination,
             maxSnapDistanceM=round(max_snap, 1),
+            routeMode="waypoints_fallback",
         )
 
     def _reroute_by_segments(
@@ -284,19 +285,38 @@ class TraciGateway:
         적용할 수 없으면 None을 돌려 기존 waypoints 기반 경로 변경으로 폴백한다.
         """
         if not current_edge:
+            print(
+                f"[sumo-adapter] roadSegments fallback ({vehicle_id}): empty current_edge",
+                flush=True,
+            )
             return None
         cleaned = [edge for edge in road_segments if edge and not edge.startswith(":")]
         if not cleaned:
+            print(
+                f"[sumo-adapter] roadSegments fallback ({vehicle_id}): empty cleaned segments",
+                flush=True,
+            )
             return None
         if current_edge in cleaned:
             target_edges = cleaned[cleaned.index(current_edge):]
         else:
             try:
-                bridge = traci.simulation.findRoute(current_edge, cleaned[0])
-            except traci.TraCIException:
+                veh_type = cast(str, traci.vehicle.getTypeID(vehicle_id))
+                bridge = traci.simulation.findRoute(current_edge, cleaned[0], vType=veh_type)
+            except traci.TraCIException as error:
+                print(
+                    f"[sumo-adapter] roadSegments fallback ({vehicle_id}): "
+                    f"bridge findRoute({current_edge} -> {cleaned[0]}) failed: {error}",
+                    flush=True,
+                )
                 return None
             bridge_edges = list(bridge.edges) if bridge and bridge.edges else []
             if not bridge_edges or bridge_edges[0] != current_edge or len(bridge_edges) > 10:
+                print(
+                    f"[sumo-adapter] roadSegments fallback ({vehicle_id}): "
+                    f"invalid bridge {current_edge} -> {cleaned[0]} (len={len(bridge_edges)})",
+                    flush=True,
+                )
                 return None
             target_edges = bridge_edges[:-1] + cleaned
 
@@ -306,25 +326,46 @@ class TraciGateway:
             if not deduped or deduped[-1] != edge:
                 deduped.append(edge)
         if len(deduped) < 2:
+            print(
+                f"[sumo-adapter] roadSegments fallback ({vehicle_id}): "
+                f"too few edges after dedup ({deduped})",
+                flush=True,
+            )
             return None
 
         try:
             traci.vehicle.setRoute(vehicle_id, deduped)
-        except traci.TraCIException:
+        except traci.TraCIException as error:
+            print(
+                f"[sumo-adapter] roadSegments fallback ({vehicle_id}): "
+                f"setRoute failed ({deduped[0]}..{deduped[-1]}, n={len(deduped)}): {error}",
+                flush=True,
+            )
             return None
 
         route = self._remaining_route(vehicle_id)
         if not route:
+            print(
+                f"[sumo-adapter] roadSegments fallback ({vehicle_id}): empty remaining route",
+                flush=True,
+            )
             return None
+        distance_m = round(self._route_distance(route), 1)
+        print(
+            f"[sumo-adapter] roadSegments direct setRoute OK ({vehicle_id}): "
+            f"{route[0]} -> {route[-1]} ({len(route)} edges, {distance_m}m)",
+            flush=True,
+        )
         return RouteInfo(
             edgeCount=len(route),
-            distanceM=round(self._route_distance(route), 1),
+            distanceM=distance_m,
             travelTimeS=round(
                 sum(cast(float, traci.edge.getTraveltime(edge)) for edge in route), 1
             ),
             viaEdgeIds=list(route[1:-1]),
             destinationEdgeId=route[-1],
             maxSnapDistanceM=0.0,
+            routeMode="direct_segments",
         )
 
     def _apply_route(self, vehicle_id: str, via: list[str], destination: str) -> list[str]:

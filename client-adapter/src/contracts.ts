@@ -79,6 +79,8 @@ export interface RouteInfo {
   destinationEdgeId: string;
   /** waypoint를 엣지에 붙이면서 벌어진 최대 거리(m). */
   maxSnapDistanceM: number;
+  /** 적용 방식: roadSegments setRoute 직결 또는 waypoints 폴백. */
+  routeMode?: 'direct_segments' | 'waypoints_fallback';
 }
 
 /** ActionExecutor 실행 결과. */

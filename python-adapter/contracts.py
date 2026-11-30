@@ -30,6 +30,8 @@ class RouteInfo:
     destinationEdgeId: str
     #: waypoint를 엣지에 붙이면서 벌어진 최대 거리. 크면 좌표가 도로망 밖이라는 뜻.
     maxSnapDistanceM: float
+    #: 적용 방식: "direct_segments" (roadSegments setRoute 직결) 또는 "waypoints_fallback".
+    routeMode: str = "waypoints_fallback"
 
 
 @dataclass(slots=True)
